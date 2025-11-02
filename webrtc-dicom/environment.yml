@@ -1,0 +1,21 @@
+name: webrtc-dicom
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy
+  - opencv
+  - scikit-image
+  - pydicom
+  - av
+  - aiortc
+  - fastapi
+  - uvicorn
+  - starlette
+  - pip
+  - ipykernel
+  - gdcm
+  - pylibjpeg
+  - pylibjpeg-libjpeg
+  - pylibjpeg-openjpeg
+  - pylibjpeg-rle

@@ -1,0 +1,432 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HLS (H.264) — ROI Tracking (Adaptive FPS) + Telestration</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { margin:0; background:#0b1120; color:#e5e7eb; font-family: system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial; }
+  header { padding:16px 20px; border-bottom:1px solid #1f2937; background:#0b1326; position:sticky; top:0; z-index:10 }
+  main { max-width:1100px; margin:0 auto; padding:16px; display:grid; grid-template-columns:1.3fr .7fr; gap:12px }
+  .card { background:linear-gradient(180deg,#0b1326 0%, #0d152b 100%); border:1px solid #1f2937; border-radius:14px; padding:14px; box-shadow:0 10px 30px rgba(0,0,0,.35); }
+  video, canvas { width:100%; border-radius:12px; border:1px solid #1f2937; display:block }
+  video { background:#000 }
+  canvas { background:transparent }
+  input, select, button { padding:10px 12px; border-radius:10px; border:1px solid #334155; background:#0b1223; color:#e5e7eb }
+  button { cursor:pointer; border-color:#0ea5e9; background:#082d3e; color:#e0f2fe; font-weight:700 }
+  label { font-size:14px; color:#94a3b8 }
+  .row { display:grid; gap:8px; grid-template-columns:1fr auto auto auto auto; align-items:center; margin-bottom:8px }
+  .small { font-size:16px; color:#94a3b8; margin-top:6px; font-weight:600 }
+  .tools { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px }
+  .chip { font-size:12px; padding:6px 10px; border:1px solid #334155; background:#0b1223; border-radius:999px; cursor:pointer; user-select:none }
+  .chip.active { border-color:#0ea5e9; box-shadow:0 0 0 1px #0ea5e9 inset }
+</style>
+<header><strong>HLS (H.264) + Adaptive ROI Tracking + Telestration</strong></header>
+
+<main>
+  <section class="card">
+    <div class="row">
+      <input id="src" placeholder='test or C:\\path\\to\\file.mp4'>
+      <select id="tracker">
+        <option value="klt">klt</option>
+        <option value="camshift">camshift</option>
+        <option value="yolo">yolo</option>
+      </select>
+      <label><input type="checkbox" id="seg"> segmentation</label>
+      <div></div>
+    </div>
+
+    <div class="row">
+      <button id="start">Start HLS</button>
+      <button id="stop">Stop</button>
+      <button id="draw">Draw ROI</button>
+      <button id="clear">Clear ROI</button>
+      <div></div>
+    </div>
+
+    <!-- TELESRATION TOOLBAR -->
+    <div class="tools">
+      <span class="chip" id="annotateToggle">Annotate: OFF</span>
+      <span class="chip tool active" data-tool="pen">Pen</span>
+      <span class="chip tool" data-tool="line">Line</span>
+      <span class="chip tool" data-tool="arrow">Arrow</span>
+      <span class="chip tool" data-tool="text">Text</span>
+      <span class="chip" id="annClear">Clear drawings</span>
+    </div>
+
+    <div style="position:relative">
+      <video id="player" controls autoplay muted playsinline></video>
+      <!-- Use a dedicated overlay just for drawings to avoid ROI-rect clearing them -->
+      <canvas id="overlay" style="position:absolute; inset:0; pointer-events:none"></canvas>
+    </div>
+    <div id="status" class="small">Idle</div>
+  </section>
+
+  <aside class="card">
+    <div class="small" id="stats">Waiting for stream…</div>
+  </aside>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script>
+const statusEl = document.getElementById('status');
+const statsEl  = document.getElementById('stats');
+const player   = document.getElementById('player');
+const srcIn    = document.getElementById('src');
+const tracker  = document.getElementById('tracker');
+const segChk   = document.getElementById('seg');
+const overlay  = document.getElementById('overlay');
+
+const annotateToggle = document.getElementById('annotateToggle');
+const annClearBtn = document.getElementById('annClear');
+const toolChips = Array.from(document.querySelectorAll('.chip.tool'));
+
+let annotateOn = false;
+let currentTool = 'pen';
+let drawing = false;
+let startPt = null;   
+let penPts = [];
+let lastAffine = [[1,0,0],[0,1,0]];      
+
+function sizeOverlayToVideo() {
+  const r = player.getBoundingClientRect();
+  overlay.width = r.width;
+  overlay.height = r.height;
+}
+player.addEventListener('loadedmetadata', sizeOverlayToVideo);
+window.addEventListener('resize', sizeOverlayToVideo);
+
+// Autoplay helper
+async function safePlay() {
+  try { await player.play(); }
+  catch {
+    const btn = document.createElement('button');
+    btn.textContent = 'Tap to play';
+    btn.style.position = 'absolute';
+    btn.style.inset = '12px auto auto 12px';
+    btn.style.zIndex = '10';
+    btn.onclick = async () => { await player.play(); btn.remove(); };
+    player.parentElement.appendChild(btn);
+  }
+}
+
+let hls = null;
+function setStatus(s){ statusEl.textContent = s; }
+
+async function startHLS(){
+  try{
+    const source = (srcIn.value || 'test').trim();
+    setStatus('Starting ffmpeg…');
+    const r = await fetch('/hls/start', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({source}) });
+    const j = await r.json();
+    if(!r.ok || !j.ok) throw new Error(j.error || ('HTTP '+r.status));
+    const url = j.index + '?' + Date.now();
+
+    if (player.canPlayType('application/vnd.apple.mpegurl')) {
+      player.src = url; sizeOverlayToVideo(); await safePlay();
+    } else if (Hls.isSupported()) {
+      if (hls){ try{hls.destroy()}catch(e){} }
+      hls = new Hls({lowLatencyMode:false, maxLiveSyncPlaybackRate:1.0});
+      hls.loadSource(url);
+      hls.attachMedia(player);
+      hls.on(Hls.Events.MANIFEST_PARSED, async () => { sizeOverlayToVideo(); await safePlay(); });
+    } else {
+      setStatus('HLS not supported in this browser.'); return;
+    }
+
+    // apply current mode immediately
+    await fetch('/mode', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ tracker: tracker.value, segmentation: segChk.checked }) });
+
+    setStatus('Streaming… draw ROI or annotate');
+  }catch(e){ console.error(e); setStatus('Start failed: '+e.message); }
+}
+
+async function stopHLS(){
+  try{
+    if (hls){ try{hls.destroy()}catch(e){} hls=null; }
+    player.pause(); player.removeAttribute('src'); player.load();
+    await fetch('/hls/stop', {method:'POST'});
+    setStatus('Stopped');
+  }catch(e){ setStatus('Stop error: '+e.message); }
+}
+
+async function sendMode(){
+  const r = await fetch('/mode', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ tracker: tracker.value, segmentation: segChk.checked })
+  });
+  if (!r.ok) setStatus('Mode change failed: HTTP '+r.status);
+}
+
+function clearOverlayCanvas(){
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0,0,overlay.width,overlay.height);
+}
+
+function applyAffine(pt, A){
+  const [x,y] = pt;
+  const a=A[0][0], b=A[0][1], tx=A[0][2];
+  const c=A[1][0], d=A[1][1], ty=A[1][2];
+  return [a*x + b*y + tx, c*x + d*y + ty];
+}
+function invertAffine(A){
+  const a=A[0][0], b=A[0][1], tx=A[0][2];
+  const c=A[1][0], d=A[1][1], ty=A[1][2];
+  const det = a*d - b*c || 1e-9;
+  const ia =  d/det, ib = -b/det, itx = -(d*tx - b*ty)/det;
+  const ic = -c/det, id =  a/det, ity =  (c*tx - a*ty)/det;
+  return [[ia, ib, itx],[ic, id, ity]];
+}
+
+// ----- ROI draw (single) -----
+// Use a temporary inline rectangle without clearing telestration overlay
+function enableDraw(){
+  if (annotateOn) return; // avoid mode confusion
+  const rectCanvas = document.createElement('canvas');
+  rectCanvas.style.position = 'absolute';
+  rectCanvas.style.inset = '0';
+  rectCanvas.width = overlay.width;
+  rectCanvas.height = overlay.height;
+  rectCanvas.style.pointerEvents = 'auto';
+  rectCanvas.style.zIndex = '2'; // above telestration overlay
+  overlay.parentElement.appendChild(rectCanvas);
+
+  const ctx = rectCanvas.getContext('2d');
+
+  function resize(){
+    const r = player.getBoundingClientRect();
+    rectCanvas.width = r.width; rectCanvas.height = r.height;
+  }
+  resize(); window.addEventListener('resize', resize, { once:true });
+
+  let isDrawing=false, start=null, rect=null;
+  function drawRect(a,b){
+    const x=Math.min(a.x,b.x), y=Math.min(a.y,b.y);
+    const w=Math.abs(a.x-b.x), h=Math.abs(a.y-b.y);
+    ctx.clearRect(0,0,rectCanvas.width,rectCanvas.height);
+    ctx.lineWidth=2; ctx.strokeStyle='#22d3ee';
+    ctx.setLineDash([6,4]);
+    ctx.strokeRect(x,y,w,h);
+    ctx.setLineDash([]);
+    rect={x,y,w,h};
+  }
+
+  rectCanvas.onpointerdown = ev => {
+    isDrawing = true;
+    const r = rectCanvas.getBoundingClientRect();
+    start = {x: ev.clientX - r.left, y: ev.clientY - r.top};
+  };
+  window.onpointermove = ev => {
+    if(!isDrawing) return;
+    const r = rectCanvas.getBoundingClientRect();
+    drawRect(start, {x: ev.clientX - r.left, y: ev.clientY - r.top});
+  };
+  window.onpointerup = async () => {
+    if(!isDrawing) return; isDrawing=false;
+    const sx = 640 / rectCanvas.width, sy = 360 / rectCanvas.height;
+    const bbox = { x: Math.round(rect.x*sx), y: Math.round(rect.y*sy),
+                   w: Math.round(rect.w*sx), h: Math.round(rect.h*sy) };
+    await fetch('/roi', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(bbox)});
+    setStatus('ROI set: '+JSON.stringify(bbox));
+    rectCanvas.remove();
+    window.onpointermove = null;
+    window.onpointerup = null;
+  };
+}
+
+// ----- TELESRATION (client draws -> POST; server warps for display) -----
+function setTool(t){
+  currentTool = t;
+  toolChips.forEach(ch => ch.classList.toggle('active', ch.dataset.tool === t));
+}
+toolChips.forEach(ch => ch.addEventListener('click', () => setTool(ch.dataset.tool)));
+
+annotateToggle.onclick = () => {
+  annotateOn = !annotateOn;
+  annotateToggle.textContent = 'Annotate: ' + (annotateOn ? 'ON' : 'OFF');
+  overlay.style.pointerEvents = annotateOn ? 'auto' : 'none';
+};
+
+annClearBtn.onclick = async () => {
+  await fetch('/draw/clear', {method:'POST'});
+};
+
+overlay.addEventListener('pointerdown', (ev) => {
+  if (!annotateOn) return;
+  const r = overlay.getBoundingClientRect();
+  let x = (ev.clientX - r.left) * (640/overlay.width);
+  let y = (ev.clientY - r.top)  * (360/overlay.height);
+  // map to reference frame
+  const Ainv = invertAffine(lastAffine);
+  [x,y] = applyAffine([x,y], Ainv);
+
+  drawing = true;
+  if (currentTool === 'pen'){
+    penPts = [[x,y]];
+  } else if (currentTool === 'line' || currentTool === 'arrow'){
+    startPt = [x,y];
+  } else if (currentTool === 'text'){
+    const txt = prompt('Enter text:');
+    if (txt && txt.trim()){
+      fetch('/draw/add', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({type:'text', points:[[x,y]], text:txt.trim(), color:'#fef08a', width:2})});
+    }
+    drawing = false;
+  }
+});
+
+
+overlay.addEventListener('pointermove', (ev) => {
+  if (!annotateOn || !drawing) return;
+  const r = overlay.getBoundingClientRect();
+  let x = (ev.clientX - r.left) * (640/overlay.width);
+  let y = (ev.clientY - r.top)  * (360/overlay.height);
+  const Ainv = invertAffine(lastAffine);
+  [x,y] = applyAffine([x,y], Ainv);
+  if (currentTool === 'pen'){
+    penPts.push([x,y]);
+  }
+});
+
+
+overlay.addEventListener('pointerup', async (ev) => {
+  if (!annotateOn || !drawing) return; drawing = false;
+  const r = overlay.getBoundingClientRect();
+  let x = (ev.clientX - r.left) * (640/overlay.width);
+  let y = (ev.clientY - r.top)  * (360/overlay.height);
+  const Ainv = invertAffine(lastAffine);
+  [x,y] = applyAffine([x,y], Ainv);
+
+  if (currentTool === 'pen'){
+    if (penPts.length > 1){
+      await fetch('/draw/add', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({type:'pen', points: penPts, color:'#22d3ee', width:2})});
+    }
+    penPts = [];
+  } else if (currentTool === 'line' || currentTool === 'arrow'){
+    const pts = [startPt, [x,y]];
+    await fetch('/draw/add', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({type: currentTool, points: pts, color:'#86efac', width:2})});
+    startPt = null;
+  }
+});
+
+
+// ----- POLL + RENDER -----
+function drawArrow(ctx, p0, p1, width, color){
+  const [x0,y0] = p0, [x1,y1] = p1;
+  ctx.lineWidth = width; ctx.strokeStyle = color;
+  ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
+  const ang = Math.atan2(y1-y0, x1-x0);
+  const ah = 10 + width; // arrow head size
+  ctx.beginPath();
+  ctx.moveTo(x1,y1);
+  ctx.lineTo(x1 - ah*Math.cos(ang - Math.PI/6), y1 - ah*Math.sin(ang - Math.PI/6));
+  ctx.lineTo(x1 - ah*Math.cos(ang + Math.PI/6), y1 - ah*Math.sin(ang + Math.PI/6));
+  ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+}
+
+async function poll(){
+  try{
+    const r = await fetch('/status');
+    const s = await r.json();
+    lastAffine = Array.isArray(s.affine) ? s.affine : [[1,0,0],[0,1,0]];
+
+
+    sizeOverlayToVideo();
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0,0,overlay.width,overlay.height);
+
+    // --- draw telestration first ---
+    if (s.drawn_paths && s.drawn_paths.length){
+      const sx = overlay.width/640, sy = overlay.height/360;
+      const A = lastAffine;
+
+      function T(pt){ return applyAffine(pt, A); }
+
+      for (const path of s.drawn_paths){
+        const t = path.type;
+        const w = path.width || 2;
+        const color = path.color || '#22d3ee';
+
+        if (t === 'pen' || t === 'line'){
+          const pts = path.points || [];
+          if (pts.length >= 2){
+            const [x0,y0] = T(pts[0]); // ref->current
+            ctx.beginPath();
+            ctx.lineWidth = w; ctx.strokeStyle = color;
+            ctx.moveTo(Math.round(x0*sx), Math.round(y0*sy));
+            for (let i=1;i<pts.length;i++){
+              const [xi,yi] = T(pts[i]);
+              ctx.lineTo(Math.round(xi*sx), Math.round(yi*sy));
+            }
+            ctx.stroke();
+          }
+        } else if (t === 'arrow'){
+          const pts = path.points || [];
+          if (pts.length >= 2){
+            const p0 = T(pts[0]);
+            const p1 = T(pts[pts.length-1]);
+            drawArrow(ctx, [Math.round(p0[0]*sx), Math.round(p0[1]*sy)],
+                          [Math.round(p1[0]*sx), Math.round(p1[1]*sy)],
+                          w, color);
+          }
+        } else if (t === 'text'){
+          const pts = path.points || [];
+          if (pts.length >= 1){
+            const [xt, yt] = T(pts[0]);
+            const x = Math.round(xt*sx), y = Math.round(yt*sy);
+            ctx.font = '16px system-ui';
+            ctx.fillStyle = path.color || '#fef08a';
+            ctx.fillText(path.text || '', x, y);
+          }
+        }
+      }
+    }
+
+
+    // --- then ROI bbox or dashed pending ROI ---
+    const sx = overlay.width/640, sy = overlay.height/360;
+    if (s.bbox){
+      const x = Math.round(s.bbox[0]*sx), y = Math.round(s.bbox[1]*sy);
+      const w = Math.round(s.bbox[2]*sx), h = Math.round(s.bbox[3]*sy);
+      ctx.lineWidth=2; ctx.strokeStyle='#16a34a';
+      ctx.strokeRect(x,y,w,h);
+      ctx.font='14px system-ui'; ctx.fillStyle='#16a34a';
+      ctx.fillText('ROI', x+2, Math.max(14,y-4));
+    } else if (s.roi) {
+      const x = Math.round(s.roi[0]*sx), y = Math.round(s.roi[1]*sy);
+      const w = Math.round(s.roi[2]*sx), h = Math.round(s.roi[3]*sy);
+      ctx.lineWidth=2; ctx.setLineDash([6,4]); ctx.strokeStyle='#22d3ee';
+      ctx.strokeRect(x,y,w,h);
+      ctx.setLineDash([]);
+      ctx.font='14px system-ui'; ctx.fillStyle='#22d3ee';
+      ctx.fillText('ROI (pending)', x+2, Math.max(14,y-4));
+    }
+
+    // --- HUD last ---
+    if (s.an_running) {
+      ctx.font = '16px system-ui';
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillText(`ROI motion: ${s.roi_motion}`, 10, 20);
+      ctx.fillText(`target fps: ${s.target_proc_fps}, actual fps: ${s.actual_proc_fps}`, 10, 40);
+
+      statsEl.textContent =
+        `ROI motion: ${s.roi_motion} | target proc fps: ${s.target_proc_fps} | actual proc fps: ${s.actual_proc_fps} | tracker: ${s.tracker}` +
+        (s.segmentation ? " | seg:on" : " | seg:off");
+    }
+  }catch(e){}
+  setTimeout(poll, 200);
+}
+
+document.getElementById('start').onclick = startHLS;
+document.getElementById('stop').onclick  = stopHLS;
+document.getElementById('draw').onclick  = enableDraw;
+document.getElementById('clear').onclick = async () => {
+  await fetch('/roi/clear', {method:'POST'});
+  setStatus('ROI cleared');
+};
+document.getElementById('tracker').onchange = sendMode;
+document.getElementById('seg').onchange = sendMode;
+
+poll();
+</script>

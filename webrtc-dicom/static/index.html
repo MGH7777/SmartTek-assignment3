@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>DICOM WebRTC Viewer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      --bg: #0f172a;        /* slate-900 */
+      --panel: #111827;     /* gray-900 */
+      --muted: #94a3b8;     /* slate-400 */
+      --text: #e5e7eb;      /* gray-200 */
+      --accent: #38bdf8;    /* sky-400 */
+      --ok: #22c55e;        /* green-500 */
+      --warn: #f59e0b;      /* amber-500 */
+      --err: #ef4444;       /* red-500 */
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial;
+      color: var(--text); background: radial-gradient(1200px 800px at 70% -20%, #0b1227 10%, var(--bg) 70%);
+    }
+    header { padding: 16px 20px; border-bottom: 1px solid #1f2937; background: rgba(17,24,39,0.7); backdrop-filter: blur(8px); }
+    .title { font-size: 18px; font-weight: 700; letter-spacing: .3px; }
+    .grid {
+      display: grid; gap: 16px; padding: 16px; grid-template-columns: 1fr; max-width: 1100px; margin: 0 auto;
+    }
+    @media (min-width: 980px) {
+      .grid { grid-template-columns: 2fr 1fr; }
+    }
+    .card {
+      background: linear-gradient(180deg, #0b1326 0%, #0d152b 100%);
+      border: 1px solid #1f2937; border-radius: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.35);
+    }
+    .card h3 { margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: var(--muted); }
+    .card .body { padding: 14px; }
+    .row { display: grid; gap: 10px; grid-template-columns: 1fr auto; align-items: end; }
+    .row3 { display: grid; gap: 10px; grid-template-columns: 1fr 1fr 1fr; }
+    input[type="text"], input[type="number"], select {
+      width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #334155; background: #0b1223; color: var(--text);
+    }
+    button {
+      padding: 10px 14px; border-radius: 10px; border: 1px solid #0ea5e9; background: #082d3e; color: #e0f2fe; cursor: pointer;
+      font-weight: 700;
+    }
+    button.secondary { border-color: #475569; background: #0b1326; color: #cbd5e1; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .status {
+      display: grid; gap: 6px; grid-template-columns: 1fr 1fr; font-size: 12px; color: var(--muted);
+    }
+    .status .value { color: var(--text); font-weight: 700; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .err { color: var(--err); }
+    .video-wrap { padding: 10px; }
+    video {
+      width: 100%; max-height: 70vh; background: #0a1020; border-radius: 12px; border: 1px solid #1f2937;
+    }
+    .controls { display: grid; gap: 10px; align-items: center; grid-template-columns: auto 1fr auto; }
+    input[type="range"] { width: 100%; }
+    .small { font-size: 12px; color: var(--muted); }
+    .pill { display: inline-block; padding: 2px 8px; border: 1px solid #334155; border-radius: 999px; }
+    .stack { display: grid; gap: 10px; }
+    .hr { height: 1px; background: #1f2937; margin: 10px 0; }
+    .link { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">DICOM Streaming (WebRTC + OpenCV)</div>
+  </header>
+
+  <main class="grid">
+    <!-- Left: Video + transport status -->
+    <section class="card">
+      <div class="body">
+        <h3>Live Stream</h3>
+        <div class="video-wrap">
+          <video id="remoteVideo" autoplay playsinline muted controls></video>
+          <img id="mjpegFallback" style="display:none; width:100%; max-height:70vh; background:#0a1020; border-radius:12px; border:1px solid #1f2937;" alt="MJPEG fallback stream">
+
+        </div>
+
+        <div class="stack">
+          <div class="controls">
+            <span class="small">Slice</span>
+            <input id="seek" type="range" min="0" max="0" value="0" />
+            <span id="seekValue" class="small pill">0</span>
+          </div>
+
+          <div class="status">
+            <div>Connection: <span id="conn" class="value">–</span></div>
+            <div>Signaling: <span id="sig" class="value">–</span></div>
+            <div>ICE: <span id="ice" class="value">–</span></div>
+            <div>Video: <span id="vid" class="value">–</span></div>
+          </div>
+
+          <div class="small">
+            Snapshot: <a class="link" id="snapLink" href="#" target="_blank">/snapshot.jpg</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: Load + settings -->
+    <aside class="card">
+      <div class="body">
+        <h3>Load DICOM Series</h3>
+        <div class="row">
+          <input id="dicomPath" type="text" placeholder="C:\path\to\series\folder" />
+          <button id="btnLoad">Load</button>
+        </div>
+        <div class="small">Example: <code>C:\Users\you\Downloads\CT\Series1</code></div>
+        <div id="seriesInfo" class="small pill" style="margin-top:8px;">No series loaded</div>
+
+        <div class="hr"></div>
+
+        <h3>Windowing</h3>
+        <div class="row3">
+          <div>
+            <label class="small">Center</label>
+            <input id="wc" type="number" step="1" value="40" />
+          </div>
+          <div>
+            <label class="small">Width</label>
+            <input id="ww" type="number" step="1" value="400" />
+          </div>
+          <div>
+            <label class="small">Presets</label>
+            <select id="preset">
+              <option value="40,400">Default (40 / 400)</option>
+              <option value="-600,1500">Lung (-600 / 1500)</option>
+              <option value="300,1500">Bone (300 / 1500)</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:8px;">
+          <button id="btnApply" class="secondary">Apply Settings</button>
+        </div>
+
+        <div class="hr"></div>
+
+        <h3>Filtering</h3>
+        <div class="row3">
+          <div>
+            <label class="small">Filter</label>
+            <select id="filterName">
+              <option value="">None</option>
+              <option value="gaussian">Gaussian</option>
+              <option value="median">Median</option>
+              <option value="bilateral">Bilateral</option>
+              <option value="sharpen">Sharpen</option>
+              <option value="contrast">Contrast-LUT</option>
+            </select>
+          </div>
+          <div>
+            <label class="small">Param A</label>
+            <input id="filterA" type="number" step="1" value="3" />
+          </div>
+          <div>
+            <label class="small">Param B</label>
+            <input id="filterB" type="number" step="1" value="1" />
+          </div>
+        </div>
+
+        <div class="hr"></div>
+
+        <h3>Segmentation</h3>
+        <div class="row3">
+          <div>
+            <label class="small">Method</label>
+            <select id="segName">
+              <option value="">None</option>
+              <option value="region_growing">Region Growing</option>
+              <option value="watershed">Watershed</option>
+              <option value="snakes">Snakes (Active Contours)</option>
+            </select>
+          </div>
+          <div>
+            <label class="small">Param A</label>
+            <input id="segA" type="number" step="1" value="10" />
+          </div>
+          <div>
+            <label class="small">Param B</label>
+            <input id="segB" type="number" step="1" value="0" />
+          </div>
+        </div>
+
+        <div class="hr"></div>
+
+        <div class="stack">
+          <button id="btnStart">Start WebRTC</button>
+          <a id="openSnap" class="link small" target="_blank" href="/snapshot.jpg">Open snapshot.jpg</a>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let pc = null;
+    let dc = null;
+    let numSlices = 0;
+
+    function $(id) { return document.getElementById(id); }
+
+    function setConnectionStatus(text, isError=false) {
+      $('conn').textContent = text;
+      $('conn').className = 'value ' + (isError ? 'err' : '');
+    }
+    function setVideoStatus(text, warn=false) {
+      $('vid').textContent = text;
+      $('vid').className = 'value ' + (warn ? 'warn' : 'ok');
+    }
+    function updateStreamInfo() {
+      $('sig').textContent = pc?.signalingState || '–';
+      $('ice').textContent = pc?.iceConnectionState || '–';
+    }
+
+    async function loadSeries() {
+      const path = $('dicomPath').value.trim();
+      if (!path) { alert('Enter a DICOM series folder path'); return; }
+      const resp = await fetch('/load-series', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ path })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        alert('Load failed: ' + (data.error || resp.status));
+        return;
+      }
+      numSlices = data.num_slices || 0;
+      $('seriesInfo').textContent = `Loaded ${numSlices} slices`;
+      $('seek').max = Math.max(0, numSlices - 1);
+      $('seek').value = 0;
+      $('seekValue').textContent = '0';
+
+      $('snapLink').href = '/snapshot.jpg';
+    }
+
+    function sendSeek(idx) {
+    // Prefer the WebRTC data channel when it's open
+    if (dc && dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify({ type: 'seek', index: idx }));
+        return;
+      } catch (e) {
+        console.warn('DC send failed, falling back to HTTP /control/seek', e);
+      }
+    }
+    // Fallback: HTTP control, works on phone even if ICE is disconnected
+    fetch('/control/seek', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ index: idx })
+    }).catch(() => {
+      /* ignore network errors here to keep UI responsive */
+    });
+  }
+
+  function applySettings() {
+    const wc = parseFloat($('wc').value);
+    const ww = parseFloat($('ww').value);
+
+    const filterName = $('filterName').value;
+    const segName = $('segName').value;
+
+    const filter = filterName
+      ? { name: filterName, params: { a: +$('filterA').value, b: +$('filterB').value } }
+      : { name: null, params: {} };
+
+    const segmentation = segName
+      ? { name: segName, params: { a: +$('segA').value, b: +$('segB').value } }
+      : { name: null, params: {} };
+
+    const payload = {
+      type: 'settings',
+      window_center: isFinite(wc) ? wc : undefined,
+      window_width : isFinite(ww) ? ww : undefined,
+      filter, segmentation
+    };
+
+    // Prefer DataChannel if open
+    if (dc && dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify(payload));
+        return;
+      } catch (e) {
+        console.warn('DC send failed, falling back to HTTP /control/settings', e);
+      }
+    }
+
+    // Fallback to HTTP so phone can still control processing
+    fetch('/control/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {/* ignore */});
+  }
+
+    function startMjpegFallback() {
+      const img = $('mjpegFallback');
+      const vid = $('remoteVideo');
+      // bust cache so reloads work
+      img.src = '/mjpeg?ts=' + Date.now();
+      img.style.display = 'block';
+      vid.style.display = 'none';
+      setVideoStatus('MJPEG fallback');
+      setConnectionStatus('Relayed over HTTP (no WebRTC)');
+    }
+
+    function stopMjpegFallback() {
+      const img = $('mjpegFallback');
+      const vid = $('remoteVideo');
+      img.style.display = 'none';
+      img.src = '';
+      vid.style.display = 'block';
+    }
+
+
+    async function startWebRTC() {
+    function waitForIceGatheringComplete(pc, timeoutMs = 8000) {
+      if (pc.iceGatheringState === 'complete') return Promise.resolve();
+      return new Promise(resolve => {
+        const onChange = () => {
+          if (pc.iceGatheringState === 'complete') {
+            pc.removeEventListener('icegatheringstatechange', onChange);
+            clearTimeout(t);
+            resolve();
+          }
+        };
+        const t = setTimeout(() => {
+          pc.removeEventListener('icegatheringstatechange', onChange);
+          resolve(); // proceed with whatever we have
+        }, timeoutMs);
+        pc.addEventListener('icegatheringstatechange', onChange);
+        onChange();
+      });
+    }
+
+    function hookVideoStatus(video, track) {
+      const markStreaming = () => setVideoStatus('Streaming');
+      const markBuffering = () => setVideoStatus('Buffering…', true);
+      const markPaused    = () => setVideoStatus(video.ended ? 'Ended' : 'Paused', true);
+
+      // Whenever the media pipeline actually flows
+      video.addEventListener('playing',   markStreaming);
+      video.addEventListener('canplay',   markStreaming);
+      video.addEventListener('timeupdate', () => {
+        if (!video.paused && !video.seeking) markStreaming();
+      });
+
+      // Buffering / stalled
+      video.addEventListener('waiting',   markBuffering);
+      video.addEventListener('stalled',   markBuffering);
+
+      // Paused or ended
+      video.addEventListener('pause',     markPaused);
+      video.addEventListener('ended',     () => setVideoStatus('Ended', true));
+
+      // Track mute/unmute (WebRTC-level)
+      if (track) {
+        track.addEventListener('unmute', () => {
+          // Track has real media; try to play and mark streaming
+          video.play().then(markStreaming).catch(() => {
+            setVideoStatus('Tap to play', true);
+            video.addEventListener('click', () => video.play().catch(()=>{}), { once: true });
+          });
+        });
+        track.addEventListener('mute', () => setVideoStatus('No frames (muted)…', true));
+        track.addEventListener('ended', () => setVideoStatus('Ended', true));
+      }
+    }
+
+    try {
+      setConnectionStatus('Initializing…');
+      setVideoStatus('Idle', true);
+
+      const pcConfig = {
+        iceServers: [
+          { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }
+          // Add your TURN here if you have one
+        ],
+        iceCandidatePoolSize: 8
+      };
+      window.pc = new RTCPeerConnection(pcConfig); // keep a handle for debugging
+      const pc = window.pc;
+
+      const video = document.getElementById('remoteVideo');
+      video.setAttribute('playsinline', '');
+      video.muted = true;
+
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) console.log('ICE gathering complete');
+        else console.log('ICE cand:', e.candidate.candidate);
+      };
+      pc.oniceconnectionstatechange = () => {
+        const s = pc.iceConnectionState;
+        document.getElementById('ice').textContent = s;
+        const bad = (s === 'failed' || s === 'disconnected');
+        setConnectionStatus(`ICE: ${s}`, bad);
+        if (bad && (video.paused || video.readyState < 2)) {
+          setVideoStatus('Connection lost', true);
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        document.getElementById('conn').textContent = `PC: ${pc.connectionState}`;
+      };
+      pc.onsignalingstatechange = () => {
+        document.getElementById('sig').textContent = pc.signalingState;
+      };
+
+      pc.ontrack = (ev) => {
+        console.log('Track received:', ev.track.kind);
+        const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+        if (video.srcObject !== stream) video.srcObject = stream;
+
+        // Hook status updates to the actual HTMLMediaElement + track
+        hookVideoStatus(video, ev.track);
+
+        // Try to start playback
+        const go = () => video.play().then(
+          () => setVideoStatus('Streaming'),
+          () => {
+            setVideoStatus('Tap to play', true);
+            video.addEventListener('click', () => video.play().catch(()=>{}), { once: true });
+          }
+        );
+        if (video.readyState >= 2) go(); else video.onloadeddata = () => go();
+      };
+
+      // Create control DataChannel before offer
+      window.dc = pc.createDataChannel('control', { ordered: true });
+      const dc = window.dc;
+      dc.onopen  = () => setConnectionStatus('Data channel open');
+      dc.onclose = () => setConnectionStatus('Data channel closed', true);
+      dc.onerror = () => setConnectionStatus('Data channel error', true);
+
+      const offer = await pc.createOffer({ offerToReceiveVideo: true, offerToReceiveAudio: false });
+      await pc.setLocalDescription(offer);
+      await waitForIceGatheringComplete(pc); // <-- ensures candidates are in SDP
+
+      const local = pc.localDescription;
+      const resp = await fetch('/offer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sdp: local.sdp, type: local.type })
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const answer = await resp.json();
+      await pc.setRemoteDescription(answer);
+
+      setConnectionStatus('Connected');
+      document.getElementById('sig').textContent = pc.signalingState;
+      document.getElementById('ice').textContent = pc.iceConnectionState;
+
+    } catch (e) {
+      console.error(e);
+      setConnectionStatus('WebRTC failed', true);
+      setVideoStatus('Error', true);
+    }
+  }
+
+
+    // UI wiring
+    window.addEventListener('DOMContentLoaded', () => {
+      $('btnStart').addEventListener('click', startWebRTC);
+      $('btnLoad').addEventListener('click', loadSeries);
+      $('preset').addEventListener('change', (e) => {
+        const [wc, ww] = e.target.value.split(',').map(parseFloat);
+        $('wc').value = wc; $('ww').value = ww;
+      });
+      $('btnApply').addEventListener('click', applySettings);
+      $('seek').addEventListener('input', (e) => {
+        const idx = +e.target.value;
+        $('seekValue').textContent = String(idx);
+        sendSeek(idx);
+      });
+      $('openSnap').addEventListener('click', (e) => {
+        e.preventDefault();
+        window.open('/snapshot.jpg', '_blank');
+      });
+    });
+  </script>
+</body>
+</html>
