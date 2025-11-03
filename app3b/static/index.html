@@ -132,7 +132,6 @@ async function startHLS(){
       setStatus('HLS not supported in this browser.'); return;
     }
 
-    // apply current mode immediately
     await fetch('/mode', { method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ tracker: tracker.value, segmentation: segChk.checked }) });
 
@@ -178,7 +177,6 @@ function invertAffine(A){
 }
 
 // ----- ROI draw (single) -----
-// Use a temporary inline rectangle without clearing telestration overlay
 function enableDraw(){
   if (annotateOn) return; // avoid mode confusion
   const rectCanvas = document.createElement('canvas');
@@ -233,7 +231,7 @@ function enableDraw(){
   };
 }
 
-// ----- TELESRATION (client draws -> POST; server warps for display) -----
+// ----- TELESRATION 
 function setTool(t){
   currentTool = t;
   toolChips.forEach(ch => ch.classList.toggle('active', ch.dataset.tool === t));
@@ -351,7 +349,7 @@ async function poll(){
         if (t === 'pen' || t === 'line'){
           const pts = path.points || [];
           if (pts.length >= 2){
-            const [x0,y0] = T(pts[0]); // ref->current
+            const [x0,y0] = T(pts[0]); 
             ctx.beginPath();
             ctx.lineWidth = w; ctx.strokeStyle = color;
             ctx.moveTo(Math.round(x0*sx), Math.round(y0*sy));
@@ -384,7 +382,6 @@ async function poll(){
     }
 
 
-    // --- then ROI bbox or dashed pending ROI ---
     const sx = overlay.width/640, sy = overlay.height/360;
     if (s.bbox){
       const x = Math.round(s.bbox[0]*sx), y = Math.round(s.bbox[1]*sy);

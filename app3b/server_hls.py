@@ -1,7 +1,4 @@
 # server_hls.py — HLS (H.264) streaming + adaptive ROI tracking/segmentation
-# - Streams with ffmpeg (H.264) -> HLS playlist/segments
-# - Separate Analyzer thread handles ROI motion, adaptive FPS, tracking, segmentation
-# - Windows-safe ffmpeg start/stop; analyzer status exposed so UI overlay never "disappears"
 
 import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
@@ -43,7 +40,6 @@ ffmpeg_proc: Optional[subprocess.Popen] = None
 current_src: Optional[str] = None
 
 # ------------------ TELESRATION STATE ------------------
-# (frontend sends drawings; we store them here and expose via /status)
 DRAWINGS: List[dict] = []
 
 @app.get("/")
@@ -175,7 +171,6 @@ async def hls_start(req: Request):
     try:
         log_fh = open(LOG_FILE, "ab", buffering=0)
 
-        # Windows-friendly new process group so we can send CTRL_BREAK_EVENT
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -188,7 +183,6 @@ async def hls_start(req: Request):
         )
         current_src = src
 
-        # Wait up to 4s for first playlist
         idx = HLS_DIR / "index.m3u8"
         for _ in range(40):
             if idx.exists() and idx.stat().st_size > 0:
@@ -211,7 +205,7 @@ async def hls_start(req: Request):
 async def hls_stop():
     _kill_ffmpeg()
     ANALYZER.stop()
-    DRAWINGS.clear()  # clear telestration on stop
+    DRAWINGS.clear()  
     return {"ok": True}
 
 @app.get("/hls/status")
@@ -223,7 +217,7 @@ async def hls_status():
 
 class AnState:
     def __init__(self):
-        # default to klt (you can switch via /mode)
+       
         self.tracker_mode: str = "klt"
         self.segmentation: bool = False
         self.roi: Optional[Tuple[int,int,int,int]] = None
@@ -236,7 +230,7 @@ class AnState:
 
         self.bbox: Optional[Tuple[int,int,int,int]] = None
         self.segments: List[Tuple[int,int,int,int]] = []
-        self.affine = np.array([[1,0,0],[0,1,0]], dtype=np.float32)  # NEW: cumulative ref->current
+        self.affine = np.array([[1,0,0],[0,1,0]], dtype=np.float32)  
 
 
 AN_STATE = AnState()
@@ -260,12 +254,10 @@ class Analyzer:
         self.tracker = ROITracker(mode=self.st.tracker_mode)
         self.tracker_ready = False
 
-        # Previous grayscale frames for: (a) ROI motion gating, (b) whole-frame gating, (c) global affine
-        self.prev_roi_gray = None         # ROI-only gating
-        self.prev_gate_gray = None        # whole-frame gating when no ROI
-        self.prev_gray_full = None        # global motion / affine
+        self.prev_roi_gray = None         
+        self.prev_gate_gray = None        
+        self.prev_gray_full = None        
 
-        # Optional segmentation
         self.bg = None
 
     def _open(self, src: str):
@@ -302,7 +294,6 @@ class Analyzer:
         return gray[y:y2, x:x2]
 
     def _maybe_init_tracker(self, frame):
-        # (re)initialize tracker whenever we have an ROI and not yet ready
         if self.st.roi is not None and not self.tracker_ready:
             try:
                 self.tracker = ROITracker(self.st.tracker_mode)  # "klt" | "camshift" | "yolo"
@@ -317,7 +308,6 @@ class Analyzer:
         self.cap = self._open(self.src)
         self.stop_flag.clear()
 
-        # reset gating / motion / tracker state
         self.gate.score = 0.0
         self.st.affine = np.array([[1,0,0],[0,1,0]], dtype=np.float32)
 
@@ -350,18 +340,14 @@ class Analyzer:
         t0 = time.time()
         proc_cnt = 0
         while not self.stop_flag.is_set():
-            iter_start = time.time()  # <-- start timing at the top
+            iter_start = time.time()  
 
             raw = self._read()
 
-            # grayscale + mild blur for stability
             gray = cv.cvtColor(raw, cv.COLOR_BGR2GRAY)
             gray = cv.GaussianBlur(gray, (5, 5), 0)
 
-            # =====================================================================
             # ---- Global camera motion (affine) for telestration tracking ----
-            # Maintain a cumulative transform: reference_frame -> current_frame
-            # =====================================================================
             try:
                 if self.prev_gray_full is None:
                     self.prev_gray_full = gray.copy()
@@ -386,16 +372,11 @@ class Analyzer:
                                     maxIters=2000, confidence=0.995, refineIters=10
                                 )
                                 if A is not None:
-                                    # compose: new cumulative = A @ cumulative
                                     self.st.affine = (A @ np.vstack([self.st.affine, [0,0,1]]))[:2,:].astype(np.float32)
                     self.prev_gray_full = gray.copy()
             except Exception:
-                # if anything fails, keep last good affine
                 self.prev_gray_full = gray.copy()
 
-            # =====================================================================
-            # ---- Motion gating: use the stronger of ROI vs Global (UPDATED) -----
-            # =====================================================================
 
             # --- Global motion ---
             if self.prev_gate_gray is None:
@@ -428,10 +409,8 @@ class Analyzer:
                         roi_m = float(np.mean(rdiff))
                         self.prev_roi_gray = roi_gray.copy()
             else:
-                # No ROI -> drop stale ROI history so the next ROI seeds cleanly
                 self.prev_roi_gray = None
 
-            # --- Drive the gate with the stronger signal ---
             motion_for_gate = max(roi_m, glob_m * 0.8)
             self.gate.update_with(motion_for_gate)
             self.st.motion_score = self.gate.score
@@ -470,7 +449,6 @@ class Analyzer:
                 proc_cnt = 0
                 t0 = now
 
-            # Budgeted sleep (don’t oversleep if we’re behind)
             period = 1.0 / max(target, 0.001)
             elapsed = time.time() - iter_start
             delay = period - elapsed
@@ -494,7 +472,6 @@ async def set_roi(req: Request):
         return JSONResponse({"ok": False, "error": "Invalid ROI"}, status_code=400)
 
     AN_STATE.roi = (x,y,w,h)
-    # force tracker to re-init with the new ROI and reset the motion window
     ANALYZER.tracker_ready = False
     ANALYZER.prev_roi_gray = None
     return {"ok": True, "roi": AN_STATE.roi}
@@ -507,7 +484,6 @@ async def set_mode(req: Request):
     if "tracker" in data:
         new_mode = str(data["tracker"]).strip().lower()
 
-        # allow only these three
         allowed = {"klt", "camshift", "yolo"}
         if new_mode not in allowed:
             return {"ok": False,
@@ -516,9 +492,8 @@ async def set_mode(req: Request):
                     "message": f"Unsupported tracker '{new_mode}'. Use one of {sorted(allowed)}."}
 
         if new_mode == "yolo":
-            # verify YOLO availability to avoid silent breakage
             try:
-                from tracking import _HAS_YOLO  # type: ignore
+                from tracking import _HAS_YOLO  
                 if not _HAS_YOLO:
                     msg = "YOLO not available (install `ultralytics`). Keeping current tracker."
                     return {"ok": True, "tracker": AN_STATE.tracker_mode,
@@ -529,7 +504,6 @@ async def set_mode(req: Request):
                         "segmentation": AN_STATE.segmentation, "message": msg}
 
         AN_STATE.tracker_mode = new_mode
-        # force a clean re-init on next frame
         ANALYZER.tracker_ready = False
         ANALYZER.prev_roi_gray = None
 
@@ -585,7 +559,7 @@ async def status():
     running = ffmpeg_proc is not None and ffmpeg_proc.poll() is None
     return {
         "running": running,
-        "an_running": AN_STATE.running,   # analyzer is alive (UI keys off this)
+        "an_running": AN_STATE.running,   
         "source": current_src,
         "playlist": "/hls/stream/index.m3u8" if running else None,
         "roi": AN_STATE.roi,
@@ -596,7 +570,7 @@ async def status():
         "actual_proc_fps": round(AN_STATE.actual_proc_fps, 1),
         "tracker": AN_STATE.tracker_mode,
         "segmentation": AN_STATE.segmentation,
-        "drawn_paths": DRAWINGS,  # <-- exposed for the overlay to render
-        "affine": AN_STATE.affine.tolist(),  # NEW
+        "drawn_paths": DRAWINGS,  
+        "affine": AN_STATE.affine.tolist(),  
 
     }

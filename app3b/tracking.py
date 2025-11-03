@@ -6,7 +6,7 @@ import time
 import numpy as np
 import cv2 as cv
 
-# ---------- Optional YOLO (ultralytics), cached once ----------
+# ----------  YOLO (ultralytics)----------
 try:
     from ultralytics import YOLO as _UL_YOLO
     _HAS_YOLO = True
@@ -14,7 +14,7 @@ except Exception:
     _HAS_YOLO = False
     _UL_YOLO = None
 
-_YOLO_MODEL = None  # module-level cache
+_YOLO_MODEL = None  
 
 
 # ---------- Motion gate ----------
@@ -85,7 +85,7 @@ def _iou(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> float:
 class KLTTracker:
     def __init__(self):
         self.prev_gray: Optional[np.ndarray] = None
-        self.pts: Optional[np.ndarray] = None  # Nx1x2 float32
+        self.pts: Optional[np.ndarray] = None  
         self.roi: Optional[Tuple[int, int, int, int]] = None
         self.last_seed_n = 0 
 
@@ -97,9 +97,9 @@ class KLTTracker:
         self.pts = cv.goodFeaturesToTrack(
             gray,
             maxCorners=400,
-            qualityLevel=0.003,  # was 0.01
-            minDistance=4,       # was 7
-            blockSize=5,         # was 7
+            qualityLevel=0.003,  
+            minDistance=4,       
+            blockSize=5,        
             mask=mask,
             useHarrisDetector=False
         )
@@ -107,9 +107,9 @@ class KLTTracker:
         
         if self.pts is not None:
             self.pts = self.pts.astype(np.float32)
-            self.last_seed_n = len(self.pts)          # <-- add this
+            self.last_seed_n = len(self.pts)          
         else:
-            self.last_seed_n = 0                      # <-- and this
+            self.last_seed_n = 0                      
 
         self.prev_gray = gray.copy()
 
@@ -119,7 +119,7 @@ class KLTTracker:
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
         self.prev_gray = gray.copy()
         self._seed_points(gray, self.roi)
-        return self.last_seed_n > 0  # strict: only “ready” if corners exist
+        return self.last_seed_n > 0 
 
 
 
@@ -128,12 +128,12 @@ class KLTTracker:
             return None
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
 
-        # If we lost points, try reseeding
+        
         if self.pts is None or len(self.pts) < 8:
             self._seed_points(gray, self.roi)
             if self.last_seed_n < 8:
                 self.prev_gray = gray
-                return None  # still pending
+                return None  
 
         nxt, st, _ = cv.calcOpticalFlowPyrLK(
             self.prev_gray, gray, self.pts, None,
